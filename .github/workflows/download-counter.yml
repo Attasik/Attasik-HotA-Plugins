@@ -1,0 +1,49 @@
+name: HotA Download Counter
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: download-counter
+  cancel-in-progress: false
+
+jobs:
+  update-counter:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      MESSAGE_ID: ${{ vars.DISCORD_MESSAGE_ID }}
+      THREAD_ID: '1580170462707585206'
+    steps:
+      - name: Update Discord counter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$MESSAGE_ID" && "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            exit 0
+          fi
+
+          COUNT=$(gh api \
+            repos/Attasik/Attasik-HotA-Plugins/releases/tags/HeroClassShuffle-design-beta1 \
+            | jq -er '.assets[] | select(.name == "HeroClassShuffle-design-beta1.zip") | .download_count')
+
+          PAYLOAD=$(jq -n --arg count "$COUNT" \
+            '{content: ("**HeroClassShuffle — Design Beta 1**\n**Завантажень / Downloads: " + $count + "**")}')
+
+          if [[ -z "$MESSAGE_ID" ]]; then
+            curl -fsS -X POST \
+              "$WEBHOOK?wait=true&thread_id=$THREAD_ID" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" | jq -er '"Message ID: " + .id'
+          else
+            curl -fsS -X PATCH \
+              "$WEBHOOK/messages/$MESSAGE_ID?thread_id=$THREAD_ID" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" > /dev/null
+          fi
