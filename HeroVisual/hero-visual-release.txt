@@ -1,3 +1,3 @@
-0.2.13
-https://github.com/Attasik/Attasik-HotA-Plugins/releases/download/hero-visual-v0.2.13/HeroVisual-Setup-0.2.13.exe
-1579ACEC46DAF4FF74AD07CEF7017A1232E0EEA97900A707717A01BDBC43EBE7
+0.2.14
+https://github.com/Attasik/Attasik-HotA-Plugins/releases/download/hero-visual-v0.2.14/HeroVisual-Setup-0.2.14.exe
+E270FF8C014BA27EE90340F3CB98503C5AB3285C3E664854FB8608C3CE5F905E
