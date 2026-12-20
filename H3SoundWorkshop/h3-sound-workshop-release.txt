@@ -1,0 +1,3 @@
+1.1.2
+https://github.com/Attasik/Attasik-HotA-Plugins/releases/download/h3-sound-workshop-v1.1.2/H3SoundWorkshop-Setup-1.1.2.exe
+584387F4EA86463CE463BBD3EB9ABD5F1CF31C2BE45FDB6D7FAC6999BF6780EA
