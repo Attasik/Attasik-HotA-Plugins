@@ -1,0 +1,3 @@
+6.0.3
+https://github.com/Attasik/Attasik-HotA-Plugins/releases/download/h3-bind-v6.0.3/H3Bind-Setup-6.0.3.exe
+AB5ADD39EF37CE25F479A16E572735FB325F273DA8CB5063D87C753E89685362
