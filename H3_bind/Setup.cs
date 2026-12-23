@@ -42,7 +42,10 @@ static class Setup
             {
                 root = Path.GetFullPath(args[1]);
                 Wait(int.Parse(args[2]), 30000);
-                Change(root, args[0] == "--update", false);
+                if (args[0] == "--update")
+                    OperationProgress.Run("Встановлення оновлення " + Current, report => Change(root, true, false, report));
+                else
+                    Change(root, false, false);
             }
             else if (args.Length != 0)
                 throw new ArgumentException("Невідома команда Setup.");
@@ -66,7 +69,7 @@ static class Setup
                     if (ValidRoot(Path.GetDirectoryName(Exe))) picker.SelectedPath = Path.GetDirectoryName(Exe);
                     if (picker.ShowDialog() != DialogResult.OK) return 0;
                     root = picker.SelectedPath;
-                    Change(root, true, true);
+                    OperationProgress.Run("Встановлення H3 Artifact Bind " + Current, report => Change(root, true, true, report));
                 }
                 MessageBox.Show("H3 Artifact Bind " + Current + " встановлено.", Title);
             }
@@ -78,9 +81,9 @@ static class Setup
 #if TEST
             Console.Error.WriteLine(e);
 #else
-            if (args.Length == 0 || args[0] == "--remove")
+            if (root != null && args.Length > 0) Log(root, e.Message);
+            if (args.Length == 0 || args[0] == "--remove" || args[0] == "--update")
                 MessageBox.Show(e.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            else if (root != null) Log(root, e.Message);
 #endif
             return 1;
         }
@@ -184,14 +187,19 @@ static class Setup
     static void Put(string path, byte[] bytes)
     {
         if (bytes == null) { File.Delete(path); return; }
-        string stage = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string stage = Path.Combine(Path.GetDirectoryName(path), Path.GetRandomFileName());
+        bool created = false;
         try
         {
-            File.WriteAllBytes(stage, bytes);
+            using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write))
+            {
+                created = true;
+                file.Write(bytes, 0, bytes.Length);
+            }
             if (File.Exists(path)) File.Replace(stage, path, null);
             else File.Move(stage, path);
         }
-        finally { File.Delete(stage); }
+        finally { if (created) File.Delete(stage); }
     }
     static bool Enter(Mutex gate)
     {
@@ -202,18 +210,18 @@ static class Setup
     {
         return new Mutex(false, @"Local\H3Bind-" + mode + "-" + Hash(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
     }
-    static void Change(string root, bool install, bool interactive)
+    static void Change(string root, bool install, bool interactive, Action<int?> report = null)
     {
         root = new DirectoryInfo(root).FullName;
         if (!ValidRoot(root)) throw new IOException("У вибраній папці не знайдено HotA або hota.ini.");
         using (var gate = Gate(root, "files"))
         {
             if (!Enter(gate)) throw new IOException("Інша операція з плагіном уже виконується.");
-            try { EnsureClosed(); Apply(root, install, interactive); }
+            try { EnsureClosed(); Apply(root, install, interactive, report); }
             finally { gate.ReleaseMutex(); }
         }
     }
-    static void Apply(string root, bool install, bool interactive)
+    static void Apply(string root, bool install, bool interactive, Action<int?> report = null)
     {
         string pack = Pack(root);
         if (!install)
@@ -239,8 +247,10 @@ static class Setup
         var undo = new List<KeyValuePair<string, byte[]>>();
         try
         {
-            foreach (var change in plan)
+            for (int i = 0; i < plan.Count; ++i)
             {
+                var change = plan[i];
+                if (report != null) report(i * 100 / plan.Count);
                 byte[] before = File.Exists(change.Key) ? File.ReadAllBytes(change.Key) : null;
                 if (before == null ? change.Value == null : change.Value != null && before.SequenceEqual(change.Value)) continue;
                 Put(change.Key, change.Value);
@@ -256,6 +266,7 @@ static class Setup
             throw;
         }
         if (!interactive) Log(root, "Installed " + Current);
+        if (report != null) report(100);
     }
 
     static void RemovePack(string root)
@@ -285,10 +296,9 @@ static class Setup
         }
     }
 
-    static Uri ReadManifest(byte[] contents, Version installed, out string expected)
+    static Uri ReadManifest(byte[] contents, Version installed, out Version next, out string expected)
     {
         string[] lines = Encoding.UTF8.GetString(contents).TrimStart('\uFEFF').Trim().Split('\n').Select(x => x.Trim()).ToArray();
-        Version next;
         if (lines.Length != 3 || !Version.TryParse(lines[0], out next) || next.Build < 0 || next.Revision >= 0 ||
             lines[1] != Repo + "/releases/download/h3-bind-v" + next + "/H3Bind-Setup-" + next + ".exe" ||
             !Regex.IsMatch(lines[2], @"\A[0-9a-fA-F]{64}\z"))
@@ -302,6 +312,7 @@ static class Setup
         {
             if (!Enter(gate)) return;
             string staged = null;
+            bool accepted = false;
             try
             {
                 Version installed = Installed(root);
@@ -313,18 +324,37 @@ static class Setup
                 byte[] manifest = Download(new Uri(UpdateChannel.Feed + "?check=" + Guid.NewGuid().ToString("N")), 8192, true);
                 if (manifest == null) return;
                 string expected;
-                Uri asset = ReadManifest(manifest, installed, out expected);
+                Version next;
+                Uri asset = ReadManifest(manifest, installed, out next, out expected);
                 if (asset == null) return;
-                byte[] bytes = Download(asset, 20 * 1024 * 1024, false);
-                if (!Hash(bytes).Equals(expected, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Update checksum mismatch.");
-                staged = TempExe();
-                using (var file = new FileStream(staged, FileMode.CreateNew)) file.Write(bytes, 0, bytes.Length);
-                Log(root, "Update staged. Waiting for HotA to close.");
                 Wait(gamePid, Timeout.Infinite);
+                EnsureClosed();
+                if (Installed(root) != installed || !File.Exists(Path.Combine(Pack(root), Dll))) return;
+                string prompt = "Вийшла нова версія H3 Artifact Bind.\n\nПоточна версія " + installed +
+                    "\nДоступна версія " + next + "\n\nЗавантажити та встановити оновлення?";
+                if (MessageBox.Show(prompt, Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2, MessageBoxOptions.DefaultDesktopOnly) != DialogResult.Yes)
+                    return;
+                accepted = true;
+                staged = TempExe();
+                OperationProgress.Run("Завантаження оновлення " + next, report =>
+                {
+                    byte[] bytes = Download(asset, 20 * 1024 * 1024, false, report);
+                    if (!Hash(bytes).Equals(expected, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Контрольна сума оновлення не збігається.");
+                    using (var file = new FileStream(staged, FileMode.CreateNew)) file.Write(bytes, 0, bytes.Length);
+                });
+                Log(root, "Update downloaded and verified after approval.");
                 EnsureClosed();
                 Start(staged, "--update", root);
                 staged = null;
+            }
+            catch (Exception error)
+            {
+                if (!accepted) throw;
+                Log(root, error.Message);
+                MessageBox.Show("Не вдалося оновити H3 Artifact Bind.\n\n" + error.Message,
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
@@ -333,7 +363,7 @@ static class Setup
             }
         }
     }
-    static byte[] Download(Uri uri, int limit, bool optional)
+    static byte[] Download(Uri uri, int limit, bool optional, Action<int?> report = null)
     {
         for (int hop = 0; hop < 5; ++hop)
         {
@@ -361,6 +391,8 @@ static class Setup
                 }
                 if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > limit)
                     throw new IOException("Unexpected GitHub response.");
+                long length = response.ContentLength;
+                if (report != null) report(length > 0 ? (int?)0 : null);
                 using (var result = new MemoryStream())
                 using (var stream = response.GetResponseStream())
                 {
@@ -370,6 +402,7 @@ static class Setup
                     {
                         if (result.Length + read > limit) throw new IOException("Update exceeds download limit.");
                         result.Write(buffer, 0, read);
+                        if (report != null && length > 0) report((int)Math.Min(100, result.Length * 100 / length));
                     }
                     return result.ToArray();
                 }
@@ -398,7 +431,10 @@ static class Setup
         File.WriteAllText(Path.Combine(Pack(root), Dll), "manual V6");
         File.WriteAllText(Path.Combine(Pack(root), "ArtifactBindTrace.log"), log);
 
-        Apply(root, true, true);
+        var progress = new List<int?>();
+        Apply(root, true, true, progress.Add);
+        Check(progress.Count >= 3 && progress.First() == 0 && progress.Last() == 100 &&
+            progress.SequenceEqual(progress.OrderBy(percent => percent)), "installer reports file progress");
         Check(File.ReadAllBytes(Path.Combine(Pack(root), Dll)).SequenceEqual(Resource(Dll)), "manual DLL migrated");
         Check(File.Exists(Path.Combine(Pack(root), Uninstaller)), "uninstaller present");
         Check(File.ReadAllText(Path.Combine(root, "version.dll")) == "existing shared loader", "existing loader preserved");
@@ -407,7 +443,10 @@ static class Setup
 
         File.WriteAllText(Path.Combine(Pack(root), Release), "5.0.0");
         File.WriteAllBytes(Ini(root), ini);
-        Apply(root, true, false);
+        progress.Clear();
+        Apply(root, true, false, progress.Add);
+        Check(progress.Count >= 3 && progress.First() == 0 && progress.Last() == 100,
+            "updating installer reports file progress");
         Check(File.ReadAllBytes(Ini(root)).SequenceEqual(ini), "auto-update preserved exact INI");
         Apply(root, true, true);
         Check(File.ReadAllText(Path.Combine(Pack(root), "ArtifactBindTrace.log")) == log + "\r\nH3_bind Setup: Installed " + Current + "\r\n", "log preserved during migration and update");
@@ -429,13 +468,15 @@ static class Setup
 
         string next = new Version(Current.Major, Current.Minor, Current.Build + 1).ToString();
         string digest = new string('a', 64), actual;
+        Version offered;
         string asset = Repo + "/releases/download/h3-bind-v" + next + "/H3Bind-Setup-" + next + ".exe";
         byte[] manifest = Encoding.ASCII.GetBytes(next + "\r\n" + asset + "\r\n" + digest);
-        Check(ReadManifest(manifest, Current, out actual).AbsoluteUri == asset && actual == digest, "newer release accepted");
-        Check(ReadManifest(manifest, new Version(next), out actual) == null, "current release skipped");
+        Check(ReadManifest(manifest, Current, out offered, out actual).AbsoluteUri == asset &&
+            offered == new Version(next) && actual == digest, "newer release version displayed correctly");
+        Check(ReadManifest(manifest, new Version(next), out offered, out actual) == null, "current release skipped");
         try
         {
-            ReadManifest(Encoding.ASCII.GetBytes(next + "\nhttps://example.com/setup.exe\n" + digest), Current, out actual);
+            ReadManifest(Encoding.ASCII.GetBytes(next + "\nhttps://example.com/setup.exe\n" + digest), Current, out offered, out actual);
             throw new Exception("Outside repository accepted");
         }
         catch (InvalidDataException) { }

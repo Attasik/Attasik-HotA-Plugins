@@ -1,5 +1,5 @@
 param(
-    [version]$Version = '6.0.1',
+    [version]$Version = '6.0.4',
     [string]$GameRoot = 'D:\Games\hota\HoMM 3 Complete',
     [string]$PatcherHeaders = 'D:\Games\hota\_PLUGs_\H3PluginWorkshop\vendor\H3API\lib',
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
@@ -34,10 +34,11 @@ try {
     if ($LASTEXITCODE) { throw 'Native plugin build failed.' }
 
     $argsCommon = @('/nologo', '/platform:x86', '/optimize+', '/codepage:65001',
-        '/r:System.Windows.Forms.dll', '/r:System.Core.dll',
+        '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Core.dll',
         '/resource:bin\H3.ArtifactBindTrace.dll,H3.ArtifactBindTrace.dll',
         "/resource:$(Join-Path $GameRoot 'version.dll'),version.dll",
-        "/resource:$(Join-Path $GameRoot 'verreal.dll'),verreal.dll", 'Setup.cs', 'bin\Version.cs')
+        "/resource:$(Join-Path $GameRoot 'verreal.dll'),verreal.dll",
+        'Setup.cs', 'OperationProgress.cs', 'bin\Version.cs')
     & $csc '/target:winexe' "/out:bin\$name" @argsCommon
     if ($LASTEXITCODE) { throw 'Setup build failed.' }
 
