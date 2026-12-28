@@ -310,31 +310,56 @@ static class Setup
     {
         using (var gate = Gate(root, "update"))
         {
-            if (!Enter(gate)) return;
+            if (!Enter(gate))
+            {
+                Log(root, "Update check already running.");
+                return;
+            }
             string staged = null;
             bool accepted = false;
             try
             {
                 Version installed = Installed(root);
-                if (installed == null) return;
+                if (installed == null)
+                {
+                    Log(root, "Update check skipped because the installed version could not be read.");
+                    return;
+                }
+                Log(root, "Checking for an update to " + installed + ".");
                 foreach (string file in Directory.EnumerateFiles(Path.GetTempPath(), TempPattern))
                     if (File.GetLastWriteTimeUtc(file) < DateTime.UtcNow.AddDays(-7))
                         try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
                 byte[] manifest = Download(new Uri(UpdateChannel.Feed + "?check=" + Guid.NewGuid().ToString("N")), 8192, true);
-                if (manifest == null) return;
+                if (manifest == null)
+                {
+                    Log(root, "Beta update manifest returned HTTP 404.");
+                    return;
+                }
                 string expected;
                 Version next;
                 Uri asset = ReadManifest(manifest, installed, out next, out expected);
-                if (asset == null) return;
+                if (asset == null)
+                {
+                    Log(root, "Latest offered version is " + next + ". No newer version is available.");
+                    return;
+                }
+                Log(root, "Update " + next + " found. Waiting for HotA to close.");
                 Wait(gamePid, Timeout.Infinite);
                 EnsureClosed();
-                if (Installed(root) != installed || !File.Exists(Path.Combine(Pack(root), Dll))) return;
+                if (Installed(root) != installed || !File.Exists(Path.Combine(Pack(root), Dll)))
+                {
+                    Log(root, "Installation changed before the update prompt.");
+                    return;
+                }
                 string prompt = "Вийшла нова версія H3 Artifact Bind.\n\nПоточна версія " + installed +
                     "\nДоступна версія " + next + "\n\nЗавантажити та встановити оновлення?";
-                if (MessageBox.Show(prompt, Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2, MessageBoxOptions.DefaultDesktopOnly) != DialogResult.Yes)
+                Log(root, "Showing update prompt for " + next + ".");
+                if (!ConfirmUpdate(prompt))
+                {
+                    Log(root, "Update declined.");
                     return;
+                }
                 accepted = true;
                 staged = TempExe();
                 OperationProgress.Run("Завантаження оновлення " + next, report =>
@@ -361,6 +386,24 @@ static class Setup
                 if (staged != null) try { File.Delete(staged); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 gate.ReleaseMutex();
             }
+        }
+    }
+    static bool ConfirmUpdate(string prompt)
+    {
+        using (var owner = new Form
+        {
+            StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.None,
+            Width = 1,
+            Height = 1,
+            Opacity = 0,
+            ShowInTaskbar = false,
+            TopMost = true
+        })
+        {
+            owner.Show();
+            return MessageBox.Show(owner, prompt, Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
     }
     static byte[] Download(Uri uri, int limit, bool optional, Action<int?> report = null)

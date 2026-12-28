@@ -5,8 +5,19 @@
 #include "patcher_x86.hpp"
 
 namespace {
-constexpr unsigned kAfterUnequip = 0x19BECF;
-constexpr unsigned kPresetTable = 0x219748;
+struct HdBindLayout {
+    DWORD timestamp;
+    unsigned equipPreset;
+    unsigned afterUnequip;
+    unsigned afterTargetEquip;
+    unsigned presetTable;
+};
+
+constexpr HdBindLayout kHdBindLayouts[] = {
+    {0x6B07267B, 0x19BDE0, 0x19BECF, 0x19BFD2, 0x219748},
+    {0x6B2FD9FC, 0x19C070, 0x19C15F, 0x19C262, 0x219744},
+};
+constexpr DWORD kHdImageSize = 0x11FC000;
 constexpr unsigned kBackpack = 0x1D4;
 constexpr unsigned kArtifactSize = 8;
 constexpr unsigned kPresetSize = 0x98;
@@ -16,6 +27,7 @@ constexpr unsigned char kExpectedCode[] = {
     0x8B, 0x4C, 0x24, 0x0C, 0x33, 0xFF, 0x69, 0xC1, 0x98, 0x00, 0x00, 0x00
 };
 DWORD moduleBase;
+const HdBindLayout* hdBindLayout;
 wchar_t logPath[MAX_PATH];
 
 struct Artifact {
@@ -384,8 +396,23 @@ Changes PlanBind(Inventory& inventory, Preset& target, const Catalog& catalog)
     return changes;
 }
 
-constexpr unsigned kAfterTargetEquip = 0x19BFD2;
 constexpr unsigned char kExpectedRestoreCode[] = {0x33, 0xF6, 0x39, 0x75, 0x08, 0x74, 0x57};
+
+const HdBindLayout* FindHdBindLayout(const unsigned char* image)
+{
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew);
+    if (pe->OptionalHeader.SizeOfImage != kHdImageSize)
+        return nullptr;
+
+    for (const auto& layout : kHdBindLayouts) {
+        if (pe->FileHeader.TimeDateStamp == layout.timestamp &&
+            std::memcmp(image + layout.afterUnequip, kExpectedCode, sizeof kExpectedCode) == 0 &&
+            std::memcmp(image + layout.afterTargetEquip, kExpectedRestoreCode, sizeof kExpectedRestoreCode) == 0)
+            return &layout;
+    }
+    return nullptr;
+}
 
 struct TemporaryPreset {
     unsigned char* address;
@@ -532,7 +559,7 @@ int __stdcall LogAfterUnequip(LoHook*, HookContext* context)
     auto* hero = reinterpret_cast<unsigned char*>(context->ebx);
     const auto* frame = reinterpret_cast<const unsigned char*>(context->ebp);
     auto* target = reinterpret_cast<unsigned char*>(
-        moduleBase + kPresetTable + index * kPresetSize);
+        moduleBase + hdBindLayout->presetTable + index * kPresetSize);
     Changes changes{};
     // Slot 0 is HD Mod's undo. Shift changes the game's fallback equip order.
     if (index < 9 && Read<int>(frame + 8) != 0)
@@ -571,6 +598,8 @@ bool BuildLogPath(HMODULE self)
                             L"ArtifactBindTrace.log") == 0;
 }
 
+void WriteStatus(const char* status);
+
 void StartUpdateCheck(HMODULE self)
 {
     wchar_t executable[MAX_PATH];
@@ -583,7 +612,10 @@ void StartUpdateCheck(HMODULE self)
         return;
     const DWORD attributes = GetFileAttributesW(executable);
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        WriteStatus("updater executable unavailable");
         return;
+    }
     wchar_t arguments[MAX_PATH + 48];
     if (swprintf_s(arguments, L"\"%ls\" --auto %lu", executable, GetCurrentProcessId()) < 0)
         return;
@@ -594,6 +626,11 @@ void StartUpdateCheck(HMODULE self)
                        nullptr, nullptr, &startup, &child)) {
         CloseHandle(child.hThread);
         CloseHandle(child.hProcess);
+        WriteStatus("updater process started");
+    } else {
+        char error[80];
+        sprintf_s(error, "updater process could not start (Windows error %lu)", GetLastError());
+        WriteStatus(error);
     }
 }
 
@@ -609,7 +646,6 @@ void WriteStatus(const char* status)
 constexpr DWORD kTownKeyHandler = 0x5D4CEA;
 constexpr unsigned char kExpectedTownKey[] = {0x8B, 0x76, 0x04, 0x83, 0xFE, 0x39};
 constexpr DWORD kTownManager = 0x69954C;
-constexpr unsigned kEquipPreset = 0x19BDE0;
 
 int __stdcall HandleTownBind(LoHook*, HookContext* context)
 {
@@ -647,7 +683,7 @@ int __stdcall HandleTownBind(LoHook*, HookContext* context)
         return EXEC_DEFAULT;
 
     using EquipPreset = int (__fastcall*)(unsigned, const unsigned char*, int);
-    const auto equip = reinterpret_cast<EquipPreset>(moduleBase + kEquipPreset);
+    const auto equip = reinterpret_cast<EquipPreset>(moduleBase + hdBindLayout->equipPreset);
     if (equip(key - 2, hero, 1)) {
         using Refresh = void (__thiscall*)(void*);
         reinterpret_cast<Refresh>(0x5D5810)(manager);
@@ -672,23 +708,18 @@ DWORD WINAPI InstallTrace(void* self)
         return 0;
     }
 
-    moduleBase = reinterpret_cast<DWORD>(hd);
-    const auto* image = reinterpret_cast<const unsigned char*>(hd);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    const auto* pe = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew);
-    if (pe->FileHeader.TimeDateStamp != 0x6B07267B ||
-        pe->OptionalHeader.SizeOfImage != 0x11FC000 ||
-        std::memcmp(image + kAfterUnequip, kExpectedCode, sizeof kExpectedCode) != 0 ||
-        std::memcmp(image + kAfterTargetEquip, kExpectedRestoreCode, sizeof kExpectedRestoreCode) != 0) {
+    hdBindLayout = FindHdBindLayout(reinterpret_cast<const unsigned char*>(hd));
+    if (!hdBindLayout) {
         WriteStatus("HD_HOTA.dll build or hook bytes do not match");
         return 0;
     }
+    moduleBase = reinterpret_cast<DWORD>(hd);
 
     Patcher* patcher = GetPatcher();
     PatcherInstance* instance = patcher ? patcher->CreateInstance("Attasik.ArtifactBindTrace") : nullptr;
     if (!instance ||
-        !instance->WriteLoHook(moduleBase + kAfterTargetEquip, RestorePreset) ||
-        !instance->WriteLoHook(moduleBase + kAfterUnequip, LogAfterUnequip)) {
+        !instance->WriteLoHook(moduleBase + hdBindLayout->afterTargetEquip, RestorePreset) ||
+        !instance->WriteLoHook(moduleBase + hdBindLayout->afterUnequip, LogAfterUnequip)) {
         WriteStatus("failed to install diagnostic hook");
         return 0;
     }
